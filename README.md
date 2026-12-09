@@ -25,7 +25,8 @@ Beauty          $765,861   discount given: $167,499     723 orders   AOV $1,059.
 ## What this is
 
 A minimal [declarative data stack](https://www.ssp.sh/blog/rise-of-declarative-data-stack/):
-metrics and marts are declared once in `stack.yaml` and compiled into dbt models.
+metrics and marts are declared once in `stack.yaml` and compiled into dbt models,
+and the same metrics into the semantic layer (`make semantic`, below).
 
 ```
 stack.yaml  ──►  engine/render.py  ──►  dbt models  ──►  Exasol  ──►  MCP  ──►  you
@@ -37,7 +38,7 @@ Only the marts are generated, and deliberately so. Marts are the thing that
 repeats — a grain plus a list of metrics — so a compiler earns its keep there
 and nowhere else. The raw DDL, the staging view and the star schema are ordinary
 hand-written SQL, because generating a file you write once costs more than it
-saves. The engine is 141 lines.
+saves. The engine is about 240 lines.
 
 If a number looks wrong you fix `stack.yaml` and re-render; you never edit a
 generated model. That discipline is borrowed from data warehouse automation, and
@@ -64,7 +65,8 @@ it is what makes the stack reproducible rather than merely automated.
 | `transform/models/marts/` | **Generated** from `stack.yaml`. |
 | `transform/models/ops/` | Hand-written: query log over `EXA_STATISTICS`. |
 | `federation/crm.sql` | Optional: seed for the PostgreSQL "CRM" that `make federate` connects. |
-| `semantic/sales_model.sql` | Optional: the Semantic Views model over the star and the CRM. |
+| `semantic/01_model.sql`, `03_publish.sql` | Optional, hand-written: the Semantic Views entities and joins, then publish. |
+| `semantic/02_metrics.sql` | Optional, **generated** from `stack.yaml`: the same metrics, as Semantic DDL. |
 | `serve/questions.md` | The mart catalogue and questions worth asking. |
 | `Makefile` | The runner. `make help` lists every step. |
 
@@ -177,10 +179,12 @@ PostgreSQL is one of eleven connectors (`exakit connect` lists them: Snowflake,
 Databricks, BigQuery, S3, lakehouse catalogs, and others). Point `make federate`
 at a real database by changing the host, and the rest stays the same.
 
-**Semantic Views.** `semantic/sales_model.sql` registers the tables as entities
-with keys, declares how they join (including the CRM table in PostgreSQL),
-and defines the metrics once, the same ones as in `stack.yaml`. It then
-publishes a single view. An agent asks for dimensions and metrics by name, and
+**Semantic Views.** `semantic/01_model.sql` registers the tables as entities
+with keys and declares how they join, including the CRM table in PostgreSQL.
+The dimensions and metrics are not written a second time: `make render`
+compiles them from `stack.yaml` into `semantic/02_metrics.sql`, so a mart and
+the semantic view always share one definition. `make semantic` then publishes
+a single view. An agent asks for dimensions and metrics by name, and
 the layer writes the joins across both sources:
 
 ```sql

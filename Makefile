@@ -62,7 +62,7 @@ check: ## Confirm the database is up and the tools are installed
 	@$(SQL) "SELECT 1" >/dev/null 2>&1 || { echo "database not reachable — try 'exakit start'"; exit 1; }
 	@echo "database up, tools present"
 
-render: ## Compile the marts in stack.yaml into dbt models
+render: ## Compile stack.yaml into dbt marts and the semantic metrics
 	@uv run --quiet python engine/render.py
 
 load: ## Create the raw table and load the CSV
@@ -110,13 +110,13 @@ federate: crm ## Query the CRM in place from Exasol, as virtual schema VS_CRM
 		--password-file $(CRM_PW) --yes
 	@$(SQL) "SELECT COUNT(*) AS CRM_CUSTOMERS_SEEN_FROM_EXASOL FROM VS_CRM.CUSTOMERS"
 
-semantic: ## Publish the semantic model SEM_SALES.ORDERS (Semantic Views add-on)
+semantic: render ## Publish the semantic model SEM_SALES.ORDERS (Semantic Views add-on)
 	@$(SQL) "SELECT 1 FROM SEMANTIC_CATALOG.PRODUCT_VERSION" >/dev/null 2>&1 \
 		|| { echo "Semantic Views not installed — run: exakit marketplace semantic-views"; exit 1; }
 	@$(SQL) "SELECT 1 FROM VS_CRM.CUSTOMERS LIMIT 1" >/dev/null 2>&1 \
 		|| { echo "VS_CRM not found — run: make federate"; exit 1; }
 	@$(SQL) "EXECUTE SCRIPT SEMANTIC_ADMIN.DROP_MODEL('sales')" >/dev/null 2>&1 || true
-	@$(SQL) < semantic/sales_model.sql | tail -3
+	@set -o pipefail; cat semantic/01_model.sql semantic/02_metrics.sql semantic/03_publish.sql | $(SQL) | tail -3
 	@$(SQL) < semantic/try.sql
 
 docs: ## Browse the model docs in a browser
