@@ -4,16 +4,35 @@
 #   make ask      what to ask, and where
 #   make profile  what the engine did with your query
 #
+#   Optional, after `make all`:
+#   make federate CRM in PostgreSQL, queried in place (virtual schema VS_CRM)
+#   make semantic one governed model over both (Semantic Views, SEM_SALES)
+#
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
 PROFILE   ?= starter-kit
 CSV       ?= data/E-Commerce Sales Analytics.csv
 RAW_TABLE ?= RAW_SALES.SALES_ORDERS
-PW_FILE   ?= $(HOME)/.exasol-starter-kit/credentials/nano_sys_password
+CRED_DIR  := $(HOME)/.exasol-starter-kit/credentials
+PW_FILE   ?= $(firstword $(wildcard $(CRED_DIR)/personal_sys_password $(CRED_DIR)/nano_sys_password))
 
 export EXASOL_PASSWORD  ?= $(shell cat "$(PW_FILE)" 2>/dev/null)
 export DBT_PROFILES_DIR := $(CURDIR)/transform
+
+# The kit keeps its exapump profile in its own store, not in ~/.exapump.
+KIT_EXAPUMP := $(HOME)/.exasol-starter-kit/exapump/config.toml
+ifneq ($(wildcard $(KIT_EXAPUMP)),)
+export EXAPUMP_CONFIG ?= $(KIT_EXAPUMP)
+endif
+
+# The external source for `make federate`: PostgreSQL in a local container.
+# Inside the database, localhost is the database itself, so it reaches this
+# computer by the container engine's host name.
+ENGINE   ?= $(shell command -v podman || command -v docker)
+CRM_HOST ?= $(if $(findstring podman,$(ENGINE)),host.containers.internal,host.docker.internal)
+CRM_PORT ?= 5433
+CRM_PW   := build/crm.pw
 
 DBT := uv run --quiet dbt
 SQL := exapump sql -p $(PROFILE)
@@ -73,12 +92,46 @@ ask: ## Show what to ask, and where
 	@echo
 	@cat serve/questions.md
 
+crm: ## Start the external source: a PostgreSQL "CRM" in a container
+	@command -v "$(ENGINE)" >/dev/null || { echo "podman or docker needed for the CRM container"; exit 1; }
+	@mkdir -p build && test -s $(CRM_PW) || (umask 077; openssl rand -hex 16 | tr -d '\n' > $(CRM_PW))
+	@$(ENGINE) start sales-crm >/dev/null 2>&1 || $(ENGINE) run -d --name sales-crm -p $(CRM_PORT):5432 \
+		-e POSTGRES_USER=crm -e POSTGRES_DB=crm -e POSTGRES_PASSWORD_FILE=/run/secrets/pw \
+		-v "$(CURDIR)/$(CRM_PW):/run/secrets/pw:ro,Z" \
+		-v "$(CURDIR)/federation/crm.sql:/docker-entrypoint-initdb.d/crm.sql:ro,Z" \
+		docker.io/library/postgres:17-alpine >/dev/null
+	@for i in $$(seq 30); do $(ENGINE) exec sales-crm psql -U crm -d crm -tAc "SELECT 1 FROM customers LIMIT 1" 2>/dev/null | grep -q 1 && break; sleep 1; done
+	@echo "CRM up: PostgreSQL on port $(CRM_PORT), $$($(ENGINE) exec sales-crm psql -U crm -d crm -tAc 'SELECT count(*) FROM customers') customers"
+
+federate: crm ## Query the CRM in place from Exasol, as virtual schema VS_CRM
+	@# tls=disable: the container runs on this computer and has no certificate.
+	@exakit connect postgresql --name crm --set host=$(CRM_HOST) --set port=$(CRM_PORT) \
+		--set database=crm --set schema=public --set user=crm --set tls=disable \
+		--password-file $(CRM_PW) --yes
+	@$(SQL) "SELECT COUNT(*) AS CRM_CUSTOMERS_SEEN_FROM_EXASOL FROM VS_CRM.CUSTOMERS"
+
+semantic: ## Publish the semantic model SEM_SALES.ORDERS (Semantic Views add-on)
+	@$(SQL) "SELECT 1 FROM SEMANTIC_CATALOG.PRODUCT_VERSION" >/dev/null 2>&1 \
+		|| { echo "Semantic Views not installed — run: exakit marketplace semantic-views"; exit 1; }
+	@$(SQL) "SELECT 1 FROM VS_CRM.CUSTOMERS LIMIT 1" >/dev/null 2>&1 \
+		|| { echo "VS_CRM not found — run: make federate"; exit 1; }
+	@$(SQL) "EXECUTE SCRIPT SEMANTIC_ADMIN.DROP_MODEL('sales')" >/dev/null 2>&1 || true
+	@$(SQL) < semantic/sales_model.sql | tail -3
+	@$(SQL) < semantic/try.sql
+
 docs: ## Browse the model docs in a browser
 	@$(DBT) docs generate --project-dir transform && $(DBT) docs serve --project-dir transform
 
 clean: ## Drop both schemas — the stack is disposable
+	@$(SQL) "EXECUTE SCRIPT SEMANTIC_ADMIN.DROP_MODEL('sales')" >/dev/null 2>&1 || true
 	@$(SQL) "DROP SCHEMA IF EXISTS SALES CASCADE" | tail -1
 	@$(SQL) "DROP SCHEMA IF EXISTS RAW_SALES CASCADE" | tail -1
-	@rm -rf build transform/target transform/logs
+	@rm -rf build/source.csv transform/target transform/logs   # keeps build/crm.pw for the CRM container
 
-.PHONY: help all setup check render load transform grants verify profile ask docs clean
+clean-crm: ## Remove the semantic model, VS_CRM and the CRM container
+	@$(SQL) "EXECUTE SCRIPT SEMANTIC_ADMIN.DROP_MODEL('sales')" >/dev/null 2>&1 || true
+	@exakit source remove crm --yes || true
+	@$(ENGINE) rm -f sales-crm >/dev/null 2>&1 || true
+	@rm -f $(CRM_PW)
+
+.PHONY: help all setup check render load transform grants verify profile ask crm federate semantic docs clean clean-crm
