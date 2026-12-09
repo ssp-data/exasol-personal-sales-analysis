@@ -7,7 +7,9 @@
 # hand-written SQL under sql/ and transform/models/, because generating a file
 # you write once costs more than it saves.
 #
-#   stack.yaml  ->  engine/render.py  ->  transform/models/marts/*
+# One definition, two outputs:
+#   stack.yaml  ->  engine/render.py  ->  transform/models/marts/*   (dbt marts)
+#                                     ->  semantic/02_metrics.sql    (Semantic Views)
 # =============================================================================
 
 runtime:
@@ -16,51 +18,50 @@ runtime:
 # -----------------------------------------------------------------------------
 # The star. Marts below name a dimension; the engine works out the join.
 # `model` + `key` mean "join this dimension table"; a dimension with only a
-# `column` is degenerate and lives on the fact table itself.
+# `column` is degenerate and lives on the fact table itself. `type` is what the
+# semantic layer declares for it. `federated` dimensions live in another system
+# (the CRM in PostgreSQL, `make federate`): only the semantic view can join them.
 # -----------------------------------------------------------------------------
 star:
   fact: fct_orders
+  facts:  # the row-level columns on the fact table that metrics aggregate
+    net_revenue:     "DECIMAL(18,2)"
+    gross_revenue:   "DECIMAL(21,2)"
+    discount_amount: "DECIMAL(22,2)"
+    quantity:        "DECIMAL(9,0)"
+    order_id:        "DECIMAL(18,0)"
+    discount:        "DECIMAL(6,4)"
+    customer_rating: "DECIMAL(3,1)"
+    delivery_days:   "DECIMAL(5,0)"
   dimensions:
-    - { name: product_category,  model: dim_category, key: category_key, column: category_name }
-    - { name: region,            model: dim_region,   key: region_key,   column: region_name }
-    - { name: customer_id,       model: dim_customer, key: customer_key, column: customer_key }
-    - { name: customer_segment,  model: dim_customer, key: customer_key, column: customer_segment }
-    - { name: order_month,       column: order_month }
-    - { name: payment_method,    column: payment_method }
+    - { name: product_category,    model: dim_category, key: category_key, column: category_name,    type: "VARCHAR(50)" }
+    - { name: region,              model: dim_region,   key: region_key,   column: region_name,      type: "VARCHAR(50)" }
+    - { name: customer_id,         model: dim_customer, key: customer_key, column: customer_key,     type: "DECIMAL(18,0)" }
+    - { name: customer_segment,    model: dim_customer, key: customer_key, column: customer_segment, type: "VARCHAR(6)" }
+    - { name: order_month,         column: order_month,     type: "DATE" }
+    - { name: order_year,          column: order_year,      type: "DECIMAL(4,0)" }
+    - { name: payment_method,      column: payment_method,  type: "VARCHAR(50)" }
+    - { name: is_future_order,     column: is_future_order, type: "BOOLEAN", description: "Order dated after today; the dataset is synthetic and runs to 2035" }
+    - { name: acquisition_channel, model: crm_customer, column: acquisition_channel, type: "VARCHAR(20)", federated: true, description: "From the CRM (PostgreSQL, read live)" }
+    - { name: loyalty_member,      model: crm_customer, column: loyalty_member,      type: "BOOLEAN",     federated: true, description: "From the CRM (PostgreSQL, read live)" }
 
 # -----------------------------------------------------------------------------
-# Metrics (or semantic layer): Defined once, reused by every mart, and pushed
-# into the Exasol catalog as column comments so the MCP server hands them to the
+# Metrics: defined once, reused by every mart and by the semantic view. Each is
+# `sum`, `avg` or `count_distinct` of a fact, or a `ratio` of two metrics.
+# `cast` rounds the mart column; `times` scales it. Descriptions are pushed into
+# the Exasol catalog as column comments, so the MCP server hands them to the
 # agent along with the schema.
 # -----------------------------------------------------------------------------
 metrics:
-  - name: revenue
-    expr: "SUM(f.net_revenue)"
-    description: "Net revenue after discount"
-  - name: gross_revenue
-    expr: "SUM(f.gross_revenue)"
-    description: "Revenue before discount"
-  - name: discount_amount
-    expr: "SUM(f.discount_amount)"
-    description: "Total discount given"
-  - name: orders
-    expr: "COUNT(DISTINCT f.order_id)"
-    description: "Number of orders"
-  - name: units
-    expr: "SUM(f.quantity)"
-    description: "Units sold"
-  - name: avg_order_value
-    expr: "CAST(SUM(f.net_revenue) / NULLIF(COUNT(DISTINCT f.order_id), 0) AS DECIMAL(18,2))"
-    description: "Net revenue per order"
-  - name: avg_discount_pct
-    expr: "CAST(AVG(f.discount) * 100 AS DECIMAL(5,2))"
-    description: "Average discount, in percent"
-  - name: avg_rating
-    expr: "CAST(AVG(f.customer_rating) AS DECIMAL(3,2))"
-    description: "Average customer rating"
-  - name: avg_delivery_days
-    expr: "CAST(AVG(f.delivery_days) AS DECIMAL(4,1))"
-    description: "Average days to delivery"
+  - { name: revenue,           sum: net_revenue,             description: "Net revenue after discount" }
+  - { name: gross_revenue,     sum: gross_revenue,           description: "Revenue before discount" }
+  - { name: discount_amount,   sum: discount_amount,         description: "Total discount given" }
+  - { name: orders,            count_distinct: order_id,     description: "Number of orders" }
+  - { name: units,             sum: quantity,                description: "Units sold" }
+  - { name: avg_order_value,   ratio: [revenue, orders],     cast: "DECIMAL(18,2)", description: "Net revenue per order" }
+  - { name: avg_discount_pct,  avg: discount, times: 100,    cast: "DECIMAL(5,2)",  description: "Average discount, in percent" }
+  - { name: avg_rating,        avg: customer_rating,         cast: "DECIMAL(3,2)",  description: "Average customer rating" }
+  - { name: avg_delivery_days, avg: delivery_days,           cast: "DECIMAL(4,1)",  description: "Average days to delivery" }
 
 # -----------------------------------------------------------------------------
 # Marts — the outcome datasets. A grain and a list of metrics.

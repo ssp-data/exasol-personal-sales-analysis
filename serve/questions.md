@@ -17,8 +17,16 @@ Here some example questions:
 7. Does paying by COD correlate with lower ratings or slower delivery?
 8. How much revenue sits in orders dated in the future, and should I exclude them?
 
+**Across sources** — after `make federate` and `make semantic`. The CRM lives in
+PostgreSQL and is read live; the agent finds it through the semantic model
+`SEM_SALES.ORDERS`:
+
+11. Which acquisition channel brings in the most revenue, and the highest order value?
+12. Do loyalty members spend more per order than non-members, per region?
+13. Which metrics and dimensions does the semantic model offer, and where does each come from?
+
 **About the database itself** — the same interface, pointed at the engine:
 
-9. What has been running against this database in the last day, and what was slowest?
-10. Which indexes exist on the SALES schema, and which of them did I create? (Answer: none — Exasol built all of them itself.)
+14. What has been running against this database in the last day, and what was slowest?
+15. Which indexes exist on the SALES schema, and which of them did I create? (Answer: none — Exasol built all of them itself.)
 

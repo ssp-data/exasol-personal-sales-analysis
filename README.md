@@ -25,7 +25,8 @@ Beauty          $765,861   discount given: $167,499     723 orders   AOV $1,059.
 ## What this is
 
 A minimal [declarative data stack](https://www.ssp.sh/blog/rise-of-declarative-data-stack/):
-metrics and marts are declared once in `stack.yaml` and compiled into dbt models.
+metrics and marts are declared once in `stack.yaml` and compiled into dbt models,
+and the same metrics into the semantic layer (`make semantic`, below).
 
 ```
 stack.yaml  ──►  engine/render.py  ──►  dbt models  ──►  Exasol  ──►  MCP  ──►  you
@@ -37,7 +38,7 @@ Only the marts are generated, and deliberately so. Marts are the thing that
 repeats — a grain plus a list of metrics — so a compiler earns its keep there
 and nowhere else. The raw DDL, the staging view and the star schema are ordinary
 hand-written SQL, because generating a file you write once costs more than it
-saves. The engine is 141 lines.
+saves. The engine is about 240 lines.
 
 If a number looks wrong you fix `stack.yaml` and re-render; you never edit a
 generated model. That discipline is borrowed from data warehouse automation, and
@@ -48,6 +49,7 @@ it is what makes the stack reproducible rather than merely automated.
 - The [Exasol Personal Local Starter Kit](https://github.com/exasol-labs/exasol-personal-local-starterkit)
   running locally (`exakit status` should say the database is up)
 - [`uv`](https://docs.astral.sh/uv/)
+- Optional, for `make federate`: `podman` or `docker`
 
 `make all` handles the Python environment itself.
 
@@ -62,6 +64,9 @@ it is what makes the stack reproducible rather than merely automated.
 | `transform/models/core/` | Hand-written: `fct_orders` + three dimensions. |
 | `transform/models/marts/` | **Generated** from `stack.yaml`. |
 | `transform/models/ops/` | Hand-written: query log over `EXA_STATISTICS`. |
+| `federation/crm.sql` | Optional: seed for the PostgreSQL "CRM" that `make federate` connects. |
+| `semantic/01_model.sql`, `03_publish.sql` | Optional, hand-written: the Semantic Views entities and joins, then publish. |
+| `semantic/02_metrics.sql` | Optional, **generated** from `stack.yaml`: the same metrics, as Semantic DDL. |
 | `serve/questions.md` | The mart catalogue and questions worth asking. |
 | `Makefile` | The runner. `make help` lists every step. |
 
@@ -129,6 +134,11 @@ DISCOUNT_AMOUNT   Total discount given (SUM(f.discount_amount))
 The model does not have to guess what "revenue" means, and it cannot quietly
 invent a second definition. The number and its definition ship together.
 
+Comments describe the marts, but the agent still writes the SQL. With
+[Semantic Views](https://github.com/exasol-labs/exasol-semantic-views)
+(`make semantic`, below), the metrics, dimensions and joins live in the database
+as a model the agent queries instead of tables it has to interpret.
+
 `fct_orders` also carries `distribute_by='customer_key'`. It does nothing here —
 single node, and every dimension is far below the 100,000-row
 `REPLICATION_BORDER`, so Exasol replicates them and joins locally anyway. It is
@@ -140,6 +150,62 @@ Money is `DECIMAL`, never `DOUBLE` — including derived metrics like
 `DOUBLE`. Exasol's
 [performance best practices](https://docs.exasol.com/db/latest/performance/best_practices.htm)
 are worth reading before you write the metric layer, not after.
+
+## Going further: federation and a semantic layer
+
+Two optional steps on top of `make all`. Neither changes the stack above.
+`make clean-crm` removes both.
+
+```bash
+make federate   # a PostgreSQL "CRM" in a container, queried in place as VS_CRM
+exakit marketplace semantic-views   # once: install the add-on
+make semantic   # publish SEM_SALES.ORDERS over the star schema and the CRM
+```
+
+**Federation.** The orders know a customer only by number. Where the customer
+came from (acquisition channel) and whether they joined the loyalty programme
+lives in another system, here a PostgreSQL database in a local container.
+`make federate` runs `exakit connect postgresql`, which creates the virtual
+schema `VS_CRM`. Nothing is copied. Every query reads PostgreSQL live, and you
+join it like any other table:
+
+```sql
+SELECT c.acquisition_channel, SUM(f.net_revenue) AS revenue
+FROM SALES.FCT_ORDERS f JOIN VS_CRM.CUSTOMERS c ON c.customer_id = f.customer_key
+GROUP BY 1 ORDER BY 2 DESC;
+```
+
+PostgreSQL is one of eleven connectors (`exakit connect` lists them: Snowflake,
+Databricks, BigQuery, S3, lakehouse catalogs, and others). Point `make federate`
+at a real database by changing the host, and the rest stays the same.
+
+**Semantic Views.** `semantic/01_model.sql` registers the tables as entities
+with keys and declares how they join, including the CRM table in PostgreSQL.
+The dimensions and metrics are not written a second time: `make render`
+compiles them from `stack.yaml` into `semantic/02_metrics.sql`, so a mart and
+the semantic view always share one definition. `make semantic` then publishes
+a single view. An agent asks for dimensions and metrics by name, and
+the layer writes the joins across both sources:
+
+```sql
+SELECT acquisition_channel, revenue, orders, avg_order_value
+FROM SEM_SALES.ORDERS
+WHERE is_future_order = FALSE
+GROUP BY acquisition_channel;
+```
+
+```
+ACQUISITION_CHANNEL  REVENUE    ORDERS  AVG_ORDER_VALUE
+Organic              632013.46  616     1026.00
+Paid Search          455465.16  455     1001.02
+...
+```
+
+The model also carries an instruction for the agent (exclude the synthetic
+future-dated orders unless asked) and a verified example question. It also
+refuses to join `SEM_SALES.ORDERS` to another table (`SEMANTIC_QUERY_012`),
+because such a join could repeat rows and double-count a metric. The read-only
+MCP user can query the model but cannot change it.
 
 ## Changing it
 
