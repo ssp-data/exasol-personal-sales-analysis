@@ -103,8 +103,9 @@ crm: ## Start the external source: a PostgreSQL "CRM" in a container
 	@for i in $$(seq 30); do $(ENGINE) exec sales-crm psql -U crm -d crm -tAc "SELECT 1 FROM customers LIMIT 1" 2>/dev/null | grep -q 1 && break; sleep 1; done
 	@echo "CRM up: PostgreSQL on port $(CRM_PORT), $$($(ENGINE) exec sales-crm psql -U crm -d crm -tAc 'SELECT count(*) FROM customers') customers"
 
-federate: crm ## Query the CRM in place from Exasol, as virtual schema VS_CRM
-	@# tls=disable: the container runs on this computer and has no certificate.
+federate: crm ## Query the local demo CRM in place from Exasol (virtual schema VS_CRM, no TLS)
+	@# Local demo only: uses a throwaway container, generated password, and tls=disable.
+	@# For a real database, use `exakit connect postgresql` with TLS and a read-only user.
 	@exakit connect postgresql --name crm --set host=$(CRM_HOST) --set port=$(CRM_PORT) \
 		--set database=crm --set schema=public --set user=crm --set tls=disable \
 		--password-file $(CRM_PW) --yes

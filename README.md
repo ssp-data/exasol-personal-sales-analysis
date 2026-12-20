@@ -176,8 +176,15 @@ GROUP BY 1 ORDER BY 2 DESC;
 ```
 
 PostgreSQL is one of eleven connectors (`exakit connect` lists them: Snowflake,
-Databricks, BigQuery, S3, lakehouse catalogs, and others). Point `make federate`
-at a real database by changing the host, and the rest stays the same.
+Databricks, BigQuery, S3, lakehouse catalogs, and others).
+
+> **Local demo setup:** `make federate` starts a throwaway PostgreSQL container
+> with a locally generated password and connects with `tls=disable`, as the
+> container has no certificate. Connecting a real database takes more than
+> changing the host — you need TLS verification (with a CA bundle if required),
+> proper credentials, and a dedicated read-only user. See the starter kit's
+> [Virtual Schemas docs](https://github.com/exasol-labs/exasol-personal-local-starterkit/blob/main/docs/virtual-schemas/README.md)
+> for the connection options.
 
 **Semantic Views.** `semantic/01_model.sql` registers the tables as entities
 with keys and declares how they join, including the CRM table in PostgreSQL.
@@ -225,17 +232,19 @@ metric's own SQL, and the agent can answer questions about it on the next turn.
 
 ## Scaling up
 
-Nothing here is local-only. The same `stack.yaml`, the same dbt project, the same
-SQL run against a cloud deployment — change the DSN in `transform/profiles.yml`
-and point `exapump` at a different profile:
+The project structure is not local-only. The same `stack.yaml`, dbt models,
+semantic definitions, and SQL can be reused against a larger Exasol deployment —
+update the DSN in `transform/profiles.yml` and point `exapump` at a different
+profile:
 
 ```bash
 exasol install aws        # or azure, exoscale, stackit
 ```
 
-The local container and the cloud cluster are the same engine, so there is no
-migration and no dialect to port. You start on a laptop because it is fast, not
-because it is a toy.
+Because the local deployment and a larger cluster run the same Exasol engine,
+there is no SQL dialect to port. Moving a real workload to production still
+needs the usual work around data loading, security, and operations, but you
+don't have to start from scratch.
 
 ## Data
 
